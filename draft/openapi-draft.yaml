@@ -1,0 +1,614 @@
+openapi: 3.0.3
+
+info:
+  title: system-customer-service
+  description: |
+    Microservicio de gestión de clientes para el sistema financiero System.
+    Provee operaciones CRUD completas sobre clientes y expone un endpoint
+    de validación para comunicación inter-servicios (contrato C-REST-001).
+
+    ## Reglas de negocio
+    - Solo se permiten clientes mayores de 18 años cumplidos.
+    - El email debe ser único en el sistema (409 si ya existe).
+    - El borrado es lógico: el cliente pasa a estado DELETED (irreversible).
+    - Un cliente con productos financieros vinculados no puede ser eliminado.
+
+    ## Seguridad
+    Todos los endpoints requieren autenticación OAuth2 JWT, excepto
+    `GET /api/v1/customers/{customerId}/validation`, que es público
+    para comunicación inter-servicios (ADR-CS-003).
+  version: 1.0.0
+  contact:
+    name: java-tech-women
+    url: https://github.com/java-tech-women/specifications
+
+servers:
+  - url: http://localhost:8082
+    description: Entorno local de desarrollo
+
+tags:
+  - name: customers
+    description: Operaciones CRUD de clientes
+  - name: validation
+    description: Validación inter-servicios — contrato C-REST-001
+
+security:
+  - bearerAuth: []
+
+# ──────────────────────────────────────────────────────────────────────────────
+# PATHS
+# ──────────────────────────────────────────────────────────────────────────────
+paths:
+
+  /api/v1/customers:
+
+    post:
+      tags:
+        - customers
+      summary: Crear un nuevo cliente
+      description: |
+        Registra un nuevo cliente en el sistema.
+        Aplica las siguientes validaciones en orden:
+        1. Tipo y número de documento válidos.
+        2. Nombre y apellido con mínimo 2 caracteres cada uno.
+        3. Cliente mayor de 18 años cumplidos.
+        4. Formato de email RFC-5322 válido.
+        5. Email no registrado previamente (409 si duplicado).
+        El estado inicial del cliente es siempre ACTIVE.
+      operationId: createCustomer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateCustomerRequest'
+            example:
+              documentType: "CC"
+              documentNumber: "1023456789"
+              firstName: "María"
+              lastName: "González"
+              email: "maria.gonzalez@example.com"
+              birthDate: "1995-06-15"
+      responses:
+        '201':
+          description: Cliente creado exitosamente
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CustomerResponse'
+              example:
+                id: "3fa85f64-5717-4562-b3fc-2c963f66afa6"
+                documentType: "CC"
+                documentNumber: "1023456789"
+                firstName: "María"
+                lastName: "González"
+                email: "maria.gonzalez@example.com"
+                birthDate: "1995-06-15"
+                status: "A"
+                createdAt: "2026-04-19T10:30:00Z"
+                updatedAt: "2026-04-19T10:30:00Z"
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+    get:
+      tags:
+        - customers
+      description: |
+        Retorna un cliente específico basado en su tipo y número de documento.
+        Debe proveer ambos parámetros opcionales pero requeridos por lógica de negocio (D-CS-001).
+      operationId: getCustomerByDocument
+      parameters:
+        - name: identificationType
+          in: query
+          required: true
+          schema:
+            $ref: '#/components/schemas/DocumentType'
+        - name: identificationNumber
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Cliente recuperado exitosamente
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CustomerResponse'
+              example:
+                id: "3fa85f64-5717-4562-b3fc-2c963f66afa6"
+                documentType: "CC"
+                documentNumber: "1023456789"
+                firstName: "María"
+                lastName: "González"
+                email: "maria.gonzalez@example.com"
+                birthDate: "1995-06-15"
+                status: "A"
+                createdAt: "2026-04-19T10:30:00Z"
+                updatedAt: "2026-04-19T10:30:00Z"
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /api/v1/customers/{customerId}:
+    parameters:
+      - $ref: '#/components/parameters/customerId'
+
+    patch:
+      tags:
+        - customers
+      summary: Actualizar un cliente (PATCH)
+      description: |
+        Actualiza parcialmente los datos de un cliente existente.
+        Campos inmutables (D-CS-002): identificationType, identificationNumber.
+        Aplica validaciones de mayoría de edad (D-CS-004).
+      operationId: updateCustomer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateCustomerRequest'
+      responses:
+        '200':
+          description: Cliente actualizado
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CustomerResponse'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+    delete:
+      tags:
+        - customers
+      summary: Inactivar un cliente (soft delete)
+      description: |
+        Cambia el estado del cliente de A a I (D-CS-005).
+        Valida que no tenga productos activos (C-REST-003).
+      operationId: inactivateCustomer
+      responses:
+        '204':
+          description: Cliente inactivado exitosamente
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+  /api/v1/customers/{customerId}/validation:
+
+    parameters:
+      - $ref: '#/components/parameters/customerId'
+
+    get:
+      tags:
+        - validation
+      summary: Validar existencia y elegibilidad de un cliente (C-REST-001)
+      description: |
+        Endpoint de comunicación inter-servicios consumido por product-service.
+        Verifica que el cliente exista y retorna su mayoría de edad y estado actual.
+
+        **Sin autenticación requerida** — confianza de red interna (ADR-CS-003).
+
+        Contrato: C-REST-001 — Product Service → Customer Service.
+      operationId: validateCustomer
+      security: []
+      responses:
+        '200':
+          description: Datos de validación del cliente recuperados exitosamente
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CustomerValidationResponse'
+              example:
+                customerId: "3fa85f64-5717-4562-b3fc-2c963f66afa6"
+                isAdult: true
+                status: "ACTIVE"
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+# ──────────────────────────────────────────────────────────────────────────────
+# COMPONENTS
+# ──────────────────────────────────────────────────────────────────────────────
+components:
+
+  # ── Schemas ────────────────────────────────────────────────────────────────
+
+  schemas:
+
+    CreateCustomerRequest:
+      type: object
+      description: Datos requeridos para registrar un nuevo cliente en el sistema.
+      required:
+        - documentType
+        - documentNumber
+        - firstName
+        - lastName
+        - email
+        - birthDate
+      properties:
+        documentType:
+          $ref: '#/components/schemas/DocumentType'
+        documentNumber:
+          type: string
+          description: Número de documento de identidad del cliente.
+          minLength: 1
+          maxLength: 20
+          example: "1023456789"
+        firstName:
+          type: string
+          description: Nombre del cliente. Mínimo 2 caracteres.
+          minLength: 2
+          maxLength: 100
+          example: "María"
+        lastName:
+          type: string
+          description: Apellido del cliente. Mínimo 2 caracteres.
+          minLength: 2
+          maxLength: 100
+          example: "González"
+        email:
+          type: string
+          format: email
+          description: Correo electrónico del cliente. Debe ser único en el sistema.
+          maxLength: 255
+          example: "maria.gonzalez@example.com"
+        birthDate:
+          type: string
+          format: date
+          description: |
+            Fecha de nacimiento en formato ISO-8601 (YYYY-MM-DD).
+            El cliente debe tener al menos 18 años cumplidos.
+          example: "1995-06-15"
+
+    UpdateCustomerRequest:
+      type: object
+      description: |
+        Datos para actualizar un cliente existente.
+        Reemplaza completamente los campos editables.
+        No incluye status ni campos de auditoría (createdAt, updatedAt).
+      required:
+        - documentType
+        - documentNumber
+        - firstName
+        - lastName
+        - email
+        - birthDate
+      properties:
+        documentType:
+          $ref: '#/components/schemas/DocumentType'
+        documentNumber:
+          type: string
+          description: Número de documento de identidad del cliente.
+          minLength: 1
+          maxLength: 20
+          example: "1023456789"
+        firstName:
+          type: string
+          description: Nombre del cliente. Mínimo 2 caracteres.
+          minLength: 2
+          maxLength: 100
+          example: "María Camila"
+        lastName:
+          type: string
+          description: Apellido del cliente. Mínimo 2 caracteres.
+          minLength: 2
+          maxLength: 100
+          example: "González Ríos"
+        email:
+          type: string
+          format: email
+          description: |
+            Correo electrónico del cliente.
+            Si cambia respecto al registrado, se verifica que no esté
+            en uso por otro cliente (409 si duplicado).
+          maxLength: 255
+          example: "maria.camila@example.com"
+        birthDate:
+          type: string
+          format: date
+          description: Fecha de nacimiento en formato ISO-8601 (YYYY-MM-DD).
+          example: "1995-06-15"
+
+    CustomerResponse:
+      type: object
+      description: Representación completa de un cliente en el sistema.
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: Identificador único del cliente generado por el sistema.
+          example: "3fa85f64-5717-4562-b3fc-2c963f66afa6"
+        documentType:
+          $ref: '#/components/schemas/DocumentType'
+        documentNumber:
+          type: string
+          example: "1023456789"
+        firstName:
+          type: string
+          example: "María"
+        lastName:
+          type: string
+          example: "González"
+        email:
+          type: string
+          format: email
+          example: "maria.gonzalez@example.com"
+        birthDate:
+          type: string
+          format: date
+          example: "1995-06-15"
+        status:
+          $ref: '#/components/schemas/CustomerStatus'
+        createdAt:
+          type: string
+          format: date-time
+          description: Fecha y hora de creación del registro (automática, UTC).
+          example: "2026-04-19T10:30:00Z"
+        updatedAt:
+          type: string
+          format: date-time
+          description: Fecha y hora de la última modificación (automática, UTC).
+          example: "2026-04-19T10:30:00Z"
+
+    CustomerValidationResponse:
+      type: object
+      description: |
+        Respuesta del endpoint de validación inter-servicios (C-REST-001).
+        Consumido por product-service para verificar elegibilidad del cliente
+        antes de asociarle un producto financiero.
+      properties:
+        customerId:
+          type: string
+          format: uuid
+          description: Identificador único del cliente.
+          example: "3fa85f64-5717-4562-b3fc-2c963f66afa6"
+        isAdult:
+          type: boolean
+          description: |
+            Indica si el cliente tiene al menos 18 años cumplidos
+            a la fecha de la consulta.
+          example: true
+        status:
+          $ref: '#/components/schemas/CustomerStatus'
+
+    DocumentType:
+      type: string
+      description: |
+        Tipo de documento de identidad del cliente:
+        - `CC`: Cédula de Ciudadanía
+        - `CE`: Cédula de Extranjería
+        - `PA`: Pasaporte
+        - `TA`: Tarjeta de Identidad
+      enum:
+        - CC
+        - CE
+        - PA
+        - NIT
+      example: "CC"
+
+    CustomerStatus:
+      type: string
+      description: |
+        Estado del ciclo de vida del cliente:
+        - `ACTIVE`: Cliente operativo y habilitado.
+        - `INACTIVE`: Cliente temporalmente deshabilitado.
+        - `DELETED`: Cliente eliminado de forma lógica (irreversible).
+          No aparece en consultas CRUD ni en listas.
+      enum:
+        - A
+        - I
+      example: "A"
+
+    ErrorResponse:
+      type: object
+      description: |
+        Estructura estándar de error para todas las respuestas de fallo.
+        Aplicada consistentemente por GlobalExceptionHandler.
+      properties:
+        timestamp:
+          type: string
+          format: date-time
+          description: Momento exacto en que ocurrió el error (UTC).
+          example: "2026-04-19T10:30:00Z"
+        status:
+          type: integer
+          description: Código HTTP del error.
+          example: 404
+        error:
+          type: string
+          description: Nombre estándar del código HTTP.
+          example: "Not Found"
+        message:
+          type: string
+          description: Mensaje descriptivo del error en inglés.
+          example: "Customer with id '3fa85f64-5717-4562-b3fc-2c963f66afa6' not found"
+        path:
+          type: string
+          description: Ruta del endpoint que generó el error.
+          example: "/api/v1/customers/3fa85f64-5717-4562-b3fc-2c963f66afa6"
+
+  # ── Parameters ─────────────────────────────────────────────────────────────
+
+  parameters:
+
+    customerId:
+      name: customerId
+      in: path
+      required: true
+      description: Identificador único del cliente (UUID).
+      schema:
+        type: string
+        format: uuid
+      example: "3fa85f64-5717-4562-b3fc-2c963f66afa6"
+
+  # ── Reusable Responses ─────────────────────────────────────────────────────
+
+  responses:
+
+    BadRequest:
+      description: |
+        Solicitud inválida — error de formato o validación de esquema (Bean Validation).
+        Ocurre cuando un campo tiene formato incorrecto, longitud inválida
+        o tipo de documento no reconocido.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          examples:
+            invalidName:
+              summary: Nombre demasiado corto
+              value:
+                timestamp: "2026-04-19T10:30:00Z"
+                status: 400
+                error: "Bad Request"
+                message: "First name and last name must be at least 2 characters long"
+                path: "/api/v1/customers"
+            invalidEmail:
+              summary: Formato de email inválido
+              value:
+                timestamp: "2026-04-19T10:30:00Z"
+                status: 400
+                error: "Bad Request"
+                message: "Invalid email format"
+                path: "/api/v1/customers"
+            invalidDocument:
+              summary: Tipo de documento inválido
+              value:
+                timestamp: "2026-04-19T10:30:00Z"
+                status: 400
+                error: "Bad Request"
+                message: "Invalid document: type must be CC, CE, PA or TA and number must not be blank"
+                path: "/api/v1/customers"
+
+    Unauthorized:
+      description: |
+        No autenticado — token JWT ausente, expirado o inválido.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            timestamp: "2026-04-19T10:30:00Z"
+            status: 401
+            error: "Unauthorized"
+            message: "Full authentication is required to access this resource"
+            path: "/api/v1/customers"
+
+    Forbidden:
+      description: |
+        Prohibido — el token JWT es válido pero el rol del usuario
+        no tiene permisos para esta operación.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            timestamp: "2026-04-19T10:30:00Z"
+            status: 403
+            error: "Forbidden"
+            message: "Access denied"
+            path: "/api/v1/customers"
+
+    NotFound:
+      description: |
+        No encontrado — el cliente no existe en el sistema
+        o su estado es DELETED (tratado como inexistente).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            timestamp: "2026-04-19T10:30:00Z"
+            status: 404
+            error: "Not Found"
+            message: "Customer with id '3fa85f64-5717-4562-b3fc-2c963f66afa6' not found"
+            path: "/api/v1/customers/3fa85f64-5717-4562-b3fc-2c963f66afa6"
+
+    Conflict:
+      description: |
+        Conflicto — el email enviado ya está registrado para otro cliente.
+        El consumidor debe reintentar con un email diferente.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            timestamp: "2026-04-19T10:30:00Z"
+            status: 409
+            error: "Conflict"
+            message: "Email 'maria.gonzalez@example.com' is already registered"
+            path: "/api/v1/customers"
+
+    UnprocessableEntity:
+      description: |
+        Entidad no procesable — la solicitud es válida en formato
+        pero viola una regla de negocio del dominio.
+        Casos posibles:
+        - Cliente menor de 18 años.
+        - Intento de eliminar cliente con productos financieros vinculados.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          examples:
+            underage:
+              summary: Cliente menor de edad
+              value:
+                timestamp: "2026-04-19T10:30:00Z"
+                status: 422
+                error: "Unprocessable Entity"
+                message: "Customer must be at least 18 years old to register"
+                path: "/api/v1/customers"
+            hasProducts:
+              summary: Cliente con productos vinculados
+              value:
+                timestamp: "2026-04-19T10:30:00Z"
+                status: 422
+                error: "Unprocessable Entity"
+                message: "Customer with id '3fa85f64-5717-4562-b3fc-2c963f66afa6' cannot be deleted because it has linked financial products"
+                path: "/api/v1/customers/3fa85f64-5717-4562-b3fc-2c963f66afa6"
+
+    InternalServerError:
+      description: |
+        Error interno del servidor — fallo inesperado no controlado.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            timestamp: "2026-04-19T10:30:00Z"
+            status: 500
+            error: "Internal Server Error"
+            message: "An unexpected error occurred"
+            path: "/api/v1/customers"
+
+  # ── Security Schemes ───────────────────────────────────────────────────────
+
+  securitySchemes:
+
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: |
+        Token OAuth2 JWT emitido por Keycloak.
+        Requerido en todos los endpoints excepto GET /validation.
+        Header: Authorization: Bearer <token>
